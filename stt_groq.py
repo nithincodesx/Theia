@@ -66,10 +66,16 @@ class GroqSTT:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
             tf.write(wav_bytes)
             path = tf.name
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # "curl.exe" only exists on Windows; find curl cross-platform.
+        import shutil
+
+        curl = shutil.which("curl") or shutil.which("curl.exe")
+        if not curl:
+            raise RuntimeError("curl not found in PATH")
         try:
             cmd = [
-                "curl.exe", "-s", "-X", "POST", self.API_URL,
+                curl, "-s", "-X", "POST", self.API_URL,
                 "-H", f"Authorization: Bearer {self.api_key}",
                 "-F", f"model={self.model_name}",
                 "-F", f"language={self.language}",
@@ -89,10 +95,9 @@ class GroqSTT:
             except Exception:
                 pass
 
-    @staticmethod
-    def _info(text, duration):
+    def _info(self, text, duration):
         return {
-            "language": "en",
+            "language": self.language,
             "language_probability": 1.0,
             "avg_logprob": 0.0 if text else -99.0,
             "no_speech_prob": 0.0 if text else 1.0,

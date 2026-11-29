@@ -211,3 +211,39 @@ class Normalizer:
         if len(unknown) >= 2 and not known:
             return None
         return q
+
+
+# -- TTS-side text cleanup -------------------------------------------------
+# The functions above clean what the user *said* (STT input). This one
+# cleans what Theia is about to *say*: LLM replies can carry emoji,
+# markdown and URLs, all of which a TTS engine reads aloud literally
+# ("asterisk asterisk bold asterisk asterisk", "h t t p s colon
+# slash slash..."). Strip them before synthesis. Idempotent, so the
+# TTS layer can apply it at every entry point safely.
+
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_BARE_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U00002B00-\U00002BFF"
+    "\U0001F1E6-\U0001F1FF\uFE0F\u200D]"
+)
+_EMPHASIS_RE = re.compile(r"(\*\*|__|\*|_)(.+?)\1")
+_HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
+
+
+def to_speakable(text):
+    """Return `text` cleaned for speech synthesis: markdown links
+    keep their label, bare URLs are dropped, emoji and markdown
+    emphasis/heading/code markers are removed, whitespace is
+    collapsed."""
+    t = text or ""
+    if not t:
+        return ""
+    t = _MD_LINK_RE.sub(r"\1", t)
+    t = _BARE_URL_RE.sub("", t)
+    t = _EMOJI_RE.sub("", t)
+    t = _HEADING_RE.sub("", t)
+    t = _EMPHASIS_RE.sub(r"\2", t)
+    t = t.replace("`", "").replace("*", "")
+    t = re.sub(r"\s+", " ", t).strip()
+    return t

@@ -8,25 +8,6 @@
     "partial_model": "small",
     "language": "en",
     "ai_correct": {
-      "enabled": true,
-      "min_logprob": -0.55,
-      "max_no_speech": 0.55
-    },
-    "decode": {
-      "beam_size": 5,
-      "best_of": 5,
-      "temperature": 0.0,
-      "vad_filter": true,
-      "condition_on_previous_text": false,
-      "no_speech_threshold": 0.6
-    },
-    "device": "cpu",
-    "compute_type": "int8",
-    "backend": "whisper",
-    "google_language": "en-US",
-    "partial_model": "small",
-    "language": "en",
-    "ai_correct": {
       "enabled": false,
       "min_logprob": -0.55,
       "max_no_speech": 0.55
@@ -39,7 +20,7 @@
       "condition_on_previous_text": false,
       "no_speech_threshold": 0.6
     },
-    "initial_prompt": "lana, theia, now, stop, pause, play, music, song, volume, open, close, click, type, press, scroll, screen, app, google, youtube, hey, baby, daddy, master, miss",
+    "initial_prompt": "lana, theia, now, stop, pause, play, music, song, volume, open, close, click, type, press, scroll, screen, app, google, youtube, hey, boss, miss",
     "groq_model": "whisper-large-v3-turbo"
   },
   "noise": {
@@ -61,8 +42,10 @@
     "max_history": 12
   },
   "tts": {
-    "voice": "en-US-EmmaNeural",
-    "rate": "+8%",
+    "profile": "theia",
+    "voice": "en-US-AvaNeural",
+    "rate": "-5%",
+    "pitch": "+0Hz",
     "volume": "+0%"
   },
   "sfx": {
@@ -83,8 +66,7 @@
   },
   "persona": {
     "name": "Theia",
-    "spice": 1.0,
-    "user_name": "daddy",
+    "user_name": "boss",
     "greeting": "Hey {user_name}, {name} here. Ready when you are."
   }
 }

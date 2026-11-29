@@ -17,7 +17,7 @@ def main():
                 cwd=ROOT,
                 stdout=open(os.path.join(ROOT, "server_run5.log"), "a", encoding="utf-8"),
                 stderr=open(os.path.join(ROOT, "server_run5_err.log"), "a", encoding="utf-8"),
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             code = proc.wait()
         except Exception as exc:

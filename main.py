@@ -9,30 +9,62 @@ from stt import STT
 from tts import TTS
 
 
+def _stream_reply(llm, history, tts):
+    """Stream the reply and speak each sentence as it completes.
+    Returns the full reply text, or None if streaming failed before
+    producing anything (caller falls back to llm.chat)."""
+    import re
+
+    parts = []
+    buf = ""
+    try:
+        for piece in llm.chat_stream(history):
+            parts.append(piece)
+            buf += piece
+            while True:
+                m = re.search(r"[.!?…]\s+", buf)
+                if not m:
+                    break
+                sent = buf[:m.end()].strip()
+                buf = buf[m.end():]
+                if sent:
+                    tts.speak_chunked(sent)
+    except Exception:
+        if not parts:
+            return None
+    tail = buf.strip()
+    if tail:
+        tts.speak_chunked(tail)
+    return "".join(parts).strip() or None
+
+
 def selftest(cfg):
-    print("== Yui selftest ==")
+    print("== Theia selftest ==")
     listener = Listener(aggressiveness=cfg["vad"]["aggressiveness"])
     print(f"mic ok (rate {listener.rate}, chunk {listener.chunk})")
     stt = STT(model=cfg["stt"]["model"])
     print("STT model loaded")
-    tts = TTS(voice=cfg["tts"]["voice"], rate=cfg["tts"]["rate"], volume=cfg["tts"]["volume"])
-    tts.speak("Hehe~ hello senpai! Your waifu assistant is online.")
+    tts = TTS.from_config(cfg)
+    print(f"TTS voice profile: {tts.profile} ({tts.voice}, pitch {tts.pitch})")
+    tts.speak(f"Hello {cfg['persona']['user_name']}. {cfg['persona']['name']} is online and ready.")
     print("TTS played a test line - did you hear it?")
-    llm = LLM()
-    print(f"Ollama model: {llm.model}")
+    try:
+        llm = LLM()
+        print(f"LLM (Inception) model: {llm.model}")
+    except Exception as exc:
+        print(f"LLM stage FAILED: {exc}")
     print("selftest done")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--selftest", action="store_true")
-    parser.add_argument("--spice", type=float)
+    parser.add_argument("--spice", type=float, help="deprecated and ignored (kept so old scripts don't break)")
     args = parser.parse_args()
 
     cfg = config.load()
     if args.spice is not None:
-        cfg["persona"]["spice"] = max(0.0, min(1.0, args.spice))
-        config.save(cfg)
+        print("note: --spice is deprecated and has no effect; Theia no longer has a flirt level.")
 
     if args.selftest:
         selftest(cfg)
@@ -40,7 +72,7 @@ def main():
 
     p = persona.build(cfg)
     name = cfg["persona"]["name"]
-    print(f"{name} is awake. (persona: {name}, spice={cfg['persona']['spice']})")
+    print(f"{name} is awake. (persona: {name})")
     print("Press Ctrl+C to stop.")
 
     stt = STT(model=cfg["stt"]["model"], device=cfg["stt"]["device"], compute_type=cfg["stt"]["compute_type"])
@@ -50,7 +82,7 @@ def main():
         system=p,
         temperature=cfg["llm"]["temperature"],
     )
-    tts = TTS(voice=cfg["tts"]["voice"], rate=cfg["tts"]["rate"], volume=cfg["tts"]["volume"])
+    tts = TTS.from_config(cfg)
     listener = Listener(aggressiveness=cfg["vad"]["aggressiveness"])
     history = []
 
@@ -69,18 +101,20 @@ def main():
             continue
         print(f"you: {text}")
         history.append({"role": "user", "content": text})
-        reply = llm.chat(history)
+        reply = _stream_reply(llm, history, tts)
+        if reply is None:
+            reply = llm.chat(history)
+            tts.speak_chunked(reply)
         history.append({"role": "assistant", "content": reply})
         if len(history) > cfg["llm"]["max_history"]:
             history = history[-cfg["llm"]["max_history"]:]
         print(f"{name}: {reply}")
-        tts.speak(reply)
 
 
 if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\nBye~ come back soon.")
+        print("\nGoodbye.")
     except Exception as exc:
         print(f"error: {exc}")

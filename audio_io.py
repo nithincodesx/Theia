@@ -81,6 +81,11 @@ class Listener:
     RMS_GATE_FACTOR = 1.3
     RMS_GATE_FLOOR = 0.005
     ECHO_RATIO = 1.8
+    # Blocks kept from before speech is confirmed (~300 ms at 30 ms
+    # per block). Without this pre-roll, the first MIN_SPEECH_BLOCKS
+    # blocks of every utterance were thrown away and the first word
+    # was clipped before it ever reached Whisper.
+    PREROLL_BLOCKS = 10
 
     def __init__(self, rate=16000, chunk_ms=30, aggressiveness=2, ref=None, denoiser=None, gain=3.0):
         self.rate = rate
@@ -145,13 +150,38 @@ class Listener:
                 pass
             self.stream = None
 
+    def _endpoint_reached(self, last_speech, silence_after, continuation_max, should_continue):
+        silence = time.time() - last_speech
+        if silence <= silence_after:
+            return False
+        # Adaptive endpointing: if the utterance still looks incomplete
+        # (e.g. ends on a connector word), keep waiting up to
+        # continuation_max seconds of silence instead of cutting the
+        # user off at the first short pause.
+        if should_continue is not None and continuation_max and silence < continuation_max:
+            try:
+                if should_continue():
+                    return False
+            except Exception:
+                pass
+        return True
+
     def listen(self, silence_after=1.2, max_duration=20.0, wake_timeout=30.0,
-               alive=None, ref=None, block_cb=None):
+               alive=None, ref=None, block_cb=None,
+               continuation_max=None, should_continue=None):
         if ref is not None:
             self.ref = ref
         if self.stream is None:
             self.start()
+        # Drop audio captured between calls so a stale queue can never
+        # leak the previous utterance (or room noise) into this one.
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
         frames = []
+        preroll = collections.deque(maxlen=self.PREROLL_BLOCKS)
         speaking = False
         last_speech = None
         start = time.time()
@@ -166,7 +196,7 @@ class Listener:
                 try:
                     block = self.q.get(timeout=0.3)
                 except queue.Empty:
-                    if speaking and time.time() - last_speech > silence_after:
+                    if speaking and self._endpoint_reached(last_speech, silence_after, continuation_max, should_continue):
                         break
                     continue
                 pcm = block.flatten()
@@ -181,28 +211,38 @@ class Listener:
                 played = self.ref() if self.ref is not None else None
                 is_echo = played is not None and self._rms(f32) < played * self.ECHO_RATIO
                 is_speech = self.vad.is_speech(pcm.tobytes(), self.rate) and loud_enough and not is_echo
-                if is_speech:
-                    speech_blocks += 1
-                    if not speaking and speech_blocks >= self.MIN_SPEECH_BLOCKS:
-                        speaking = True
-                    if speaking:
+                if not speaking:
+                    preroll.append(pcm)
+                    if is_speech:
+                        speech_blocks += 1
+                        if speech_blocks >= self.MIN_SPEECH_BLOCKS:
+                            speaking = True
+                            frames = list(preroll)
+                            speech_blocks_total = speech_blocks
+                            last_speech = time.time()
+                            if block_cb is not None:
+                                for pf in frames:
+                                    block_cb(pf.astype(np.float32) / 32768.0)
+                    else:
+                        speech_blocks = 0
+                        self._record_noise(f32)
+                else:
+                    if is_speech:
                         speech_blocks_total += 1
                         last_speech = time.time()
-                        frames.append(pcm)
-                        if block_cb is not None:
-                            block_cb(f32)
-                elif speaking:
                     frames.append(pcm)
                     if block_cb is not None:
                         block_cb(f32)
-                    if time.time() - last_speech > silence_after or time.time() - start > max_duration:
+                    if time.time() - start > max_duration:
                         break
-                else:
-                    speech_blocks = 0
-                    if not frames:
-                        self._record_noise(f32)
+                    if not is_speech and self._endpoint_reached(last_speech, silence_after, continuation_max, should_continue):
+                        break
         finally:
-            self.stop()
+            # Do NOT stop the stream here: reopening the PortAudio input
+            # stream on every utterance adds latency and can drop the
+            # start of the next utterance. Callers close the Listener
+            # explicitly with stop() when they are done with it.
+            pass
         if not frames:
             return None
         duration = len(frames) * self.chunk / self.rate

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test-environment shim: pretend to be the Windows cmd launcher
+exit 0

@@ -28,7 +28,17 @@ def _virtual_memory_gb():
         ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
         return m.ullTotalPhys / (1024.0 ** 3)
     except Exception:
-        return 8.0
+        pass
+    # Non-Windows fallback (ctypes.windll does not exist there):
+    # total physical RAM via sysconf.
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            return pages * page_size / (1024.0 ** 3)
+    except Exception:
+        pass
+    return 8.0
 
 
 def detect_hardware():
@@ -56,8 +66,10 @@ def select_model(requested="auto", hw=None):
         return requested, hw["device"], hw["compute_type"]
     if hw["device"].startswith("cuda"):
         return "large-v3-turbo", hw["device"], hw["compute_type"]
-    if hw["ram_gb"] >= 10.0:
-        return "large-v3-turbo", "cpu", "int8"
+    # CPU: large-v3-turbo on CPU/int8 is several times slower than real
+    # time for most machines -- it was the single biggest STT latency
+    # problem. medium is the fastest CPU model that stays accurate for
+    # short voice commands; small is the emergency fallback.
     if hw["ram_gb"] >= 6.5:
         return "medium", "cpu", "int8"
     return "small", "cpu", "int8"
@@ -102,7 +114,7 @@ class STT:
 
     @property
     def beam_size(self):
-        return int(self.decode.get("beam_size", 5))
+        return int(self.decode.get("beam_size", 1))
 
     @property
     def temperature(self):
@@ -110,7 +122,7 @@ class STT:
 
     @property
     def best_of(self):
-        return int(self.decode.get("best_of", 5))
+        return int(self.decode.get("best_of", 1))
 
     @property
     def vad_filter(self):
@@ -155,12 +167,26 @@ class STT:
     def transcribe_with_info(self, audio, partial=False):
         engine = self._get_partial_engine() if partial else self.model
         segments, info = engine.transcribe(audio, **self._kwargs(partial))
+        segments = list(segments)
         text = " ".join(s.text.strip() for s in segments).strip()
+        # avg_logprob / no_speech_prob live on the SEGMENTS, not on
+        # faster-whisper's TranscriptionInfo. The old code read them
+        # from `info`, so they were always the defaults (-99.0 / 1.0):
+        # confidence_ok() always said "not confident", and the
+        # worker's AI-correction gate therefore fired an extra LLM
+        # round-trip on every single utterance. Aggregate them from
+        # the segments instead.
+        if segments:
+            avg_logprob = sum(float(s.avg_logprob) for s in segments) / len(segments)
+            no_speech = sum(float(s.no_speech_prob) for s in segments) / len(segments)
+        else:
+            avg_logprob = -99.0
+            no_speech = 1.0
         detail = {
             "language": getattr(info, "language", None),
             "language_probability": float(getattr(info, "language_probability", 0.0) or 0.0),
-            "avg_logprob": float(getattr(info, "avg_logprob", -99.0) or -99.0),
-            "no_speech_prob": float(getattr(info, "no_speech_prob", 1.0) or 1.0),
+            "avg_logprob": avg_logprob,
+            "no_speech_prob": no_speech,
             "duration": float(getattr(info, "duration", 0.0) or 0.0),
             "partial": bool(partial),
         }
@@ -170,33 +196,9 @@ class STT:
         return text, detail
 
     def transcribe_final(self, audio):
-        kw = {
-            "language": self.language,
-            "beam_size": self.beam_size,
-            "temperature": self.temperature,
-            "vad_filter": self.vad_filter,
-            "condition_on_previous_text": self.condition_on_previous_text,
-        }
-        if self.best_of > 1 and self.temperature > 0:
-            kw["best_of"] = self.best_of
-        if self.no_speech_threshold is not None:
-            kw["no_speech_threshold"] = self.no_speech_threshold
-        if self.initial_prompt and (self.language is None or self.language == "en"):
-            kw["initial_prompt"] = self.initial_prompt
-        segments, info = self.model.transcribe(audio, **kw)
-        text = " ".join(s.text.strip() for s in segments).strip()
-        detail = {
-            "language": getattr(info, "language", None),
-            "language_probability": float(getattr(info, "language_probability", 0.0) or 0.0),
-            "avg_logprob": float(getattr(info, "avg_logprob", -99.0) or -99.0),
-            "no_speech_prob": float(getattr(info, "no_speech_prob", 1.0) or 1.0),
-            "duration": float(getattr(info, "duration", 0.0) or 0.0),
-            "partial": False,
-        }
-        self._last_info = detail
-        self._last_raw = audio
-        self._last_text = text
-        return text, detail
+        # Identical to transcribe_with_info(partial=False); kept as a
+        # thin alias so the two decode paths can never drift apart.
+        return self.transcribe_with_info(audio, partial=False)
 
     def transcribe(self, audio, partial=False):
         text, _ = self.transcribe_with_info(audio, partial=partial)

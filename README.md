@@ -1,7 +1,8 @@
-# Theia — open-source waifu voice assistant
+# Theia — open-source voice assistant
 
-A fully open-source voice assistant that talks to you as a flirty waifu
-girlfriend. You talk, she hears you, thinks, and answers back out loud.
+A fully open-source voice assistant: a sharp, warm, professional AI
+assistant with a natural female voice. You talk, she hears you, thinks,
+and answers back out loud.
 
 Pipeline: mic + VAD + optional RNNoise -> faster-whisper (STT, auto-selected model) -> Inception Mercury API (brain) -> edge-tts (voice)
 
@@ -22,7 +23,7 @@ Pipeline: mic + VAD + optional RNNoise -> faster-whisper (STT, auto-selected mod
 2. Create a venv and install dependencies:
 
    ```
-   cd waifu-assistant
+   cd Theia
    python -m venv .venv
    .venv\Scripts\activate
    pip install -r requirements.txt
@@ -46,37 +47,34 @@ out loud, and keeps the conversation going.
 
 ## Tuning
 
-The persona, spice level, voice, and model are configurable in `waifu_config.json`
+The persona, voice profile, and model are configurable in `waifu_config.json`
 (created on first run). All options:
 
 | key | default | meaning |
 |---|---|---|
 | `persona.name` | `Theia` | her name |
-| `persona.user_name` | `senpai` | what she calls you |
-| `persona.spice` | `0.8` | 0.0 = sweet, 0.35+ = flirty, 0.7+ = full slutty waifu |
+| `persona.user_name` | `boss` | what she calls you |
 | `stt.model` | `auto` | `auto` = hardware-based selection; or explicit: tiny/base/small/medium/large-v3-turbo/large-v3 |
 | `llm.model` | `mercury-3` | Inception model: `mercury-2`, `mercury-2.5`, `mercury-3` |
-| `llm.temperature` | `0.8` | higher = more chaotic/flirty |
+| `llm.temperature` | `0.8` | higher = more varied, creative replies |
 | `llm.base_url` | `https://api.inceptionlabs.ai/v1` | API base |
-| `tts.voice` | `en-US-JennyNeural` | see below |
-| `tts.rate` | `+12%` | speech speed |
+| `tts.profile` | `theia` | voice profile from `voices.py` — see VOICES.md |
+| `tts.voice` | `en-US-EmmaNeural` | direct voice override (beats the profile when set away from the default) |
+| `tts.rate` | `+8%` | speech speed |
 | `vad.silence_after` | `0.6` | seconds of silence that ends a complete turn |
 | `vad.continuation_max` | `1.5` | max wait while your phrase looks incomplete |
 | `noise.suppressor` | `rnnoise` | `rnnoise` or `noisereduce` (fallback if DLL missing) |
 | `live_transcription.enabled` | `true` | streaming partial transcripts in the web UI |
 
-Quick spice override: `python main.py --spice 1.0`
+## Voice options
 
-## Voice options (edge-tts, free)
-
-- `en-US-JennyNeural` — warm, energetic female (default)
-- `en-US-AriaNeural` — confident female
-- `en-GB-SoniaNeural` — British female
-- `en-JP-NanamiNeural` — Japanese-accented English
-- `en-AU-NatashaNeural` — Australian female
-
-For truly anime voices, swap `tts.py` for Piper (local, MIT) with a downloadable
-anime voicepack, or GPT-SoVITS for voice cloning.
+Voices are organised as profiles in `voices.py` (pick one with
+`tts.profile` in `waifu_config.json`): `theia` (warm realistic female,
+default), `friday` and `mayday` (Marvel-inspired female assistant
+styles), `jarvis` and `ultron` (Marvel-inspired male styles), plus
+`sonia` and `natasha`. All work today over edge-tts (free, no key).
+For richer local voices, each profile also carries a design prompt
+for VoiceStudio — see **VOICES.md**.
 
 ## Notes
 

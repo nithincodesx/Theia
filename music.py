@@ -86,7 +86,7 @@ class MusicEngine:
             self._stop_current()
 
     def _play_file(self, path):
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             proc = subprocess.Popen(
                 ["ffmpeg", "-loglevel", "error", "-i", path,
@@ -97,6 +97,14 @@ class MusicEngine:
                 creationflags=creationflags,
             )
         except Exception:
+            return
+        if self.bus is None:
+            # Text-only mode (no audio output device): nothing to
+            # play into. Previously this raised AttributeError.
+            try:
+                proc.kill()
+            except Exception:
+                pass
             return
         src = self.bus.source()
         with self._lock:

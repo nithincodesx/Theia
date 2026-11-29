@@ -1,3 +1,4 @@
+# Core audio / STT / TTS
 sounddevice
 webrtcvad-wheels
 faster-whisper
@@ -8,6 +9,34 @@ noisereduce
 numpy
 scipy
 
+# Web server (server.py imports aiohttp directly -- it previously
+# only arrived by accident as a transitive dependency of
+# livekit-agents, so a trimmed install broke the server at import)
+aiohttp
+
+# LiveKit streaming STT (stt_livekit.py imports `livekit` and
+# `livekit.agents` directly)
+livekit
 livekit-agents
 livekit-plugins-silero
 SpeechRecognition
+
+# Desktop control (actions.py imports pygetwindow lazily, and pycaw
+# for Windows volume control -- also previously only present, if at
+# all, as transitive dependencies)
+pygetwindow
+pycaw; sys_platform == "win32"
+
+# OPTIONAL: local Piper TTS engine -- the real local voices for the
+# jarvis / friday / mayday / theia_piper profiles (models live in
+# voices/piper/, see VOICES.md). Deliberately NOT a hard dependency:
+# piper-tts pulls a large onnxruntime wheel whose availability varies
+# by platform, and tts.py degrades gracefully -- when piper or a
+# model file is missing, those profiles simply speak with their
+# edge-tts fallback voice. Install it only if you want the local
+# voices:  pip install piper-tts
+# piper-tts
+
+# NOTE (Linux): sounddevice also needs the system PortAudio library,
+# which pip cannot install:  sudo apt-get install libportaudio2
+# On Windows the sounddevice wheel bundles PortAudio already.

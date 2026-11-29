@@ -6,9 +6,16 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-import pyautogui
+try:
+    import pyautogui
 
-pyautogui.FAILSAFE = False
+    pyautogui.FAILSAFE = False
+except Exception:
+    # Headless / no-display environments (CI, Linux without X, SSH):
+    # pyautogui raises at import time (mouseinfo needs $DISPLAY).
+    # Every call site below is already wrapped in try/except and
+    # degrades gracefully, so keep the module importable.
+    pyautogui = None
 
 APPS = {
     "notepad": "notepad.exe",
@@ -418,7 +425,7 @@ def _volume(action, value=None):
     return None, None, None
 
 
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _exec_system(verb):

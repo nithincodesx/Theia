@@ -15,6 +15,13 @@ from livekit.agents.stt import (
 from livekit.plugins import silero
 
 
+def _log(msg):
+    # This module previously called _log() without defining it (the
+    # helper only exists in server.py), so the first LiveKit speech
+    # event raised NameError and killed the drain loop.
+    print(f"[livekit-stt] {msg}")
+
+
 def frames_to_f32(buffer):
     frames = buffer if isinstance(buffer, list) else [buffer]
     chunks = []
@@ -93,6 +100,7 @@ class LiveKitStreamingSTT:
         self._stream = None
         self._opened = False
         self._lock = threading.Lock()
+        self._callbacks = {}
 
     def _run_loop(self):
         asyncio.set_event_loop(self._loop)

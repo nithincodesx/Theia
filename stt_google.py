@@ -47,7 +47,7 @@ class GoogleSTT:
     DEFAULT_MODEL = "google-web-speech"
 
     def __init__(self, model=DEFAULT_MODEL, language="en-US", local_final="medium",
-                 partial_model="medium", prompt=None, **kwargs):
+                 partial_model="small", prompt=None, **kwargs):
         self.model_name = model
         self.language = "en-US" if language in (None, "en") else language
         self.prompt = prompt or ""
@@ -61,13 +61,20 @@ class GoogleSTT:
     def provider(self):
         return "google/web-speech"
 
+    def _whisper_language(self):
+        # Google uses BCP-47 ("en-US", "ml-IN"); faster-whisper wants
+        # the bare code ("en", "ml"). The local fallback previously
+        # hard-coded "en" regardless of the configured language.
+        return (self.language or "en").split("-")[0]
+
     def _get_local(self, final=False):
+        lang = self._whisper_language()
         if final:
             if self._local_final is None:
-                self._local_final = STT(model=self._local_final_name, language="en")
+                self._local_final = STT(model=self._local_final_name, language=lang)
             return self._local_final
         if self._local_partial is None:
-            self._local_partial = STT(model=self._partial_model_name, language="en")
+            self._local_partial = STT(model=self._partial_model_name, language=lang)
         return self._local_partial
 
     _FILLER = {"bye", "peace", "can you hear me", "can you", "mike mike mike",
@@ -83,10 +90,9 @@ class GoogleSTT:
             print(f"[google-stt] request error: {exc}")
             return ""
 
-    @staticmethod
-    def _info(text, duration):
+    def _info(self, text, duration):
         return {
-            "language": "en",
+            "language": self._whisper_language(),
             "language_probability": 1.0,
             "avg_logprob": 0.0 if text else -99.0,
             "no_speech_prob": 0.0 if text else 1.0,

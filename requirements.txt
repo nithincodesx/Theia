@@ -1,3 +1,4 @@
+# Core audio / STT / TTS
 sounddevice
 webrtcvad-wheels
 faster-whisper
@@ -8,6 +9,24 @@ noisereduce
 numpy
 scipy
 
+# Web server (server.py imports aiohttp directly -- it previously
+# only arrived by accident as a transitive dependency of
+# livekit-agents, so a trimmed install broke the server at import)
+aiohttp
+
+# LiveKit streaming STT (stt_livekit.py imports `livekit` and
+# `livekit.agents` directly)
+livekit
 livekit-agents
 livekit-plugins-silero
 SpeechRecognition
+
+# Desktop control (actions.py imports pygetwindow lazily, and pycaw
+# for Windows volume control -- also previously only present, if at
+# all, as transitive dependencies)
+pygetwindow
+pycaw; sys_platform == "win32"
+
+# NOTE (Linux): sounddevice also needs the system PortAudio library,
+# which pip cannot install:  sudo apt-get install libportaudio2
+# On Windows the sounddevice wheel bundles PortAudio already.

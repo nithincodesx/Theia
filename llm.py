@@ -17,16 +17,35 @@ class LLM:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         self._conn = http.client.HTTPSConnection(parsed.hostname, port, timeout=30) if parsed.scheme == "https" else http.client.HTTPConnection(parsed.hostname, port, timeout=30)
 
-    def _post(self, body):
-        path = f"{self.base_url}/chat/completions"
-        payload = json.dumps(body).encode()
-        headers = {
+    def _reset_conn(self):
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+        parsed = http.client.urlsplit(self.base_url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        self._conn = http.client.HTTPSConnection(parsed.hostname, port, timeout=30) if parsed.scheme == "https" else http.client.HTTPConnection(parsed.hostname, port, timeout=30)
+
+    def _request_path(self):
+        # Origin-form path (e.g. "/v1/chat/completions"). The old code
+        # passed the full absolute URL as the request target, which is
+        # only legal for proxies -- strict origin servers/CDNs may
+        # reject or misroute it.
+        parsed = http.client.urlsplit(self.base_url)
+        base = (parsed.path or "").rstrip("/")
+        return f"{base}/chat/completions"
+
+    def _headers(self):
+        return {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
             "Connection": "keep-alive",
         }
+
+    def _post(self, body):
+        payload = json.dumps(body).encode()
         try:
-            self._conn.request("POST", path, body=payload, headers=headers)
+            self._conn.request("POST", self._request_path(), body=payload, headers=self._headers())
             resp = self._conn.getresponse()
             raw = resp.read()
             if resp.status != 200:
@@ -36,13 +55,50 @@ class LLM:
         except Exception as exc:
             if isinstance(exc, RuntimeError):
                 raise
-            try:
-                self._conn.close()
-            except Exception:
-                pass
-            parsed = http.client.urlsplit(self.base_url)
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            self._conn = http.client.HTTPSConnection(parsed.hostname, port, timeout=30) if parsed.scheme == "https" else http.client.HTTPConnection(parsed.hostname, port, timeout=30)
+            self._reset_conn()
+            raise RuntimeError(f"Could not reach Inception API: {exc}") from exc
+
+    def chat_stream(self, messages):
+        """Yield reply text pieces as they arrive (SSE streaming).
+
+        This is what makes conversation feel fast: the caller can start
+        speaking the first sentence while the rest is still generating,
+        instead of waiting for the whole reply."""
+        body = {
+            "model": self.model,
+            "messages": [{"role": "system", "content": self.system}] + list(messages),
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "stream": True,
+        }
+        payload = json.dumps(body).encode()
+        try:
+            self._conn.request("POST", self._request_path(), body=payload, headers=self._headers())
+            resp = self._conn.getresponse()
+            if resp.status != 200:
+                detail = resp.read().decode(errors="replace")[:300]
+                raise RuntimeError(f"Inception API error {resp.status}: {detail}")
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                line = line.strip()
+                if not line.startswith(b"data:"):
+                    continue
+                data = line[5:].strip()
+                if data == b"[DONE]":
+                    break
+                try:
+                    obj = json.loads(data)
+                    piece = obj["choices"][0].get("delta", {}).get("content") or ""
+                except Exception:
+                    continue
+                if piece:
+                    yield piece
+        except Exception as exc:
+            if isinstance(exc, RuntimeError):
+                raise
+            self._reset_conn()
             raise RuntimeError(f"Could not reach Inception API: {exc}") from exc
 
     def correct_transcript(self, text, max_tokens=120):

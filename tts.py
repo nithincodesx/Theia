@@ -51,17 +51,59 @@ def split_sentences(text, limit=160):
     return parts or [text]
 
 
+def _run_async(coro_fn, timeout=None):
+    """Run an async callable to completion from sync code, whether or
+    not the calling thread already has a running event loop, with an
+    optional overall timeout (edge-tts streams previously had NO
+    timeout at all -- a stalled websocket hung speech forever)."""
+
+    async def _wrapped():
+        if timeout:
+            return await asyncio.wait_for(coro_fn(), timeout=timeout)
+        return await coro_fn()
+
+    try:
+        return asyncio.run(_wrapped())
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        try:
+            asyncio.set_event_loop(loop)
+            return loop.run_until_complete(_wrapped())
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()
+
+
+SYNTH_TIMEOUT_S = 25.0
+
+
 class TTS:
     def __init__(self, voice="en-US-JennyNeural", rate="+12%", volume="+0%", bus=None):
         self.voice = voice
         self.rate = rate
         self.volume = volume
         self.fade_ms = 900
-        self.bus = bus or AudioMixer()
+        self.degraded = False
+        if bus is not None:
+            self.bus = bus
+        else:
+            try:
+                self.bus = AudioMixer()
+            except Exception as exc:
+                # No audio output device (headless box, CI, remote
+                # session): previously this raised and killed the
+                # whole assistant at startup. Degrade to text-only
+                # instead so the STT/LLM pipeline still runs.
+                print(f"[tts] no audio output ({exc}); TTS degraded to text-only")
+                self.bus = None
+                self.degraded = True
         try:
             pygame.mixer.init()
         except Exception as exc:
-            raise RuntimeError("Could not init audio output. Check your speakers/audio device.") from exc
+            if self.bus is None:
+                self.degraded = True
+            else:
+                raise RuntimeError("Could not init audio output. Check your speakers/audio device.") from exc
         self._cache = OrderedDict()
         self._cache_bytes = 0
         self._cache_lock = threading.Lock()
@@ -83,10 +125,12 @@ class TTS:
     # -- persistent ffmpeg engine ------------------------------------------
 
     def _ensure_engine(self):
+        if self.bus is None:
+            return False
         with self._eng_lock:
             if self._eng is not None and self._eng["proc"].poll() is None:
                 return True
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             proc = subprocess.Popen(
                 ["ffmpeg", "-loglevel", "error", "-f", "mp3", "-i", "pipe:0",
                  "-f", "s16le", "-ar", "44100", "-ac", "2", "pipe:1"],
@@ -180,20 +224,12 @@ class TTS:
                 if chunk["type"] == "audio":
                     chunks.append(chunk["data"])
 
-        try:
-            asyncio.run(gen())
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-            try:
-                asyncio.set_event_loop(loop)
-                loop.run_until_complete(gen())
-            finally:
-                asyncio.set_event_loop(None)
-                loop.close()
+        _run_async(gen, timeout=SYNTH_TIMEOUT_S)
         return b"".join(chunks)
 
     def _play_bytes(self, data, should_stop, barge_in, fade_ms):
-        self._ensure_engine()
+        if not self._ensure_engine():
+            raise RuntimeError("no audio output available")
         eng = self._eng
         try:
             for i in range(0, len(data), _WRITE_CHUNK):
@@ -218,6 +254,9 @@ class TTS:
             self._teardown_engine()
 
     def prewarm(self, phrases):
+        if self.degraded:
+            return
+
         def job():
             for p in phrases:
                 key = (self.voice, self.rate, self.volume, p)
@@ -233,33 +272,80 @@ class TTS:
         threading.Thread(target=job, daemon=True).start()
 
     def speak(self, text, should_stop=None, barge_in=None, fade_ms=None):
+        if self.degraded or self.bus is None:
+            print(f"[tts] (degraded, not spoken) {text}")
+            return
         key = (self.voice, self.rate, self.volume, text)
         cached = self._cache_get(key)
         try:
             if cached is not None:
                 self._play_bytes(cached, should_stop, barge_in, fade_ms)
-            else:
+                return
+            # Stream synthesis -> ffmpeg -> mixer so the first audio
+            # is heard as soon as edge-tts yields its first chunk,
+            # instead of after the whole chunk has been synthesized
+            # (the old _synth_mp3-then-play path). The stream also
+            # fills the cache for repeats.
+            self._speak_stream(text, should_stop, barge_in, fade_ms=fade_ms, cache_key=key)
+        except Exception as exc:
+            print(f"[tts] stream failed ({exc}); falling back to synth+play")
+            try:
                 data = self._synth_mp3(text)
                 if data:
                     self._cache_put(key, data)
-                self._play_bytes(data, should_stop, barge_in, fade_ms)
-        except Exception as exc:
-            print(f"[tts] failed ({exc}); falling back to file playback")
+                    self._play_bytes(data, should_stop, barge_in, fade_ms)
+                    return
+            except Exception as exc2:
+                print(f"[tts] synth+play failed ({exc2}); falling back to file playback")
             self._speak_file(text, should_stop, barge_in)
+
+    def _prefetch(self, text):
+        """Synthesize `text` into the cache in the background so the
+        next speak() of it starts playing instantly."""
+        key = (self.voice, self.rate, self.volume, text)
+        if self._cache_get(key) is not None:
+            return
+
+        def job():
+            try:
+                data = self._synth_mp3(text)
+                if data:
+                    self._cache_put(key, data)
+            except Exception:
+                pass
+
+        threading.Thread(target=job, daemon=True).start()
 
     def speak_chunked(self, text, should_stop=None, barge_in=None):
         chunks = split_sentences(text)
+        # If the first chunk is long, break it at a clause boundary so
+        # the first audio starts sooner (time-to-first-audio).
+        if chunks and len(chunks[0]) > 100:
+            head = chunks[0]
+            cut = -1
+            for sep in (", ", "; ", " — ", ": "):
+                idx = head.find(sep, 30)
+                if idx > 0 and (cut < 0 or idx < cut):
+                    cut = idx + len(sep)
+            if cut > 0:
+                chunks = [head[:cut].strip(), head[cut:].strip()] + chunks[1:]
         last = len(chunks) - 1
         for i, chunk in enumerate(chunks):
             if should_stop is not None and should_stop():
                 break
+            # Prefetch the next sentence while this one plays, so
+            # there is no synthesis gap between sentences.
+            if i + 1 < len(chunks):
+                self._prefetch(chunks[i + 1])
             fade = self.fade_ms if i == last else 0
             self.speak(chunk, should_stop, barge_in, fade_ms=fade)
             if should_stop is not None and should_stop():
                 break
 
     def _speak_stream(self, text, should_stop, barge_in, fade_ms=None, cache_key=None):
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        if self.bus is None:
+            raise RuntimeError("no audio output available")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.Popen(
             ["ffmpeg", "-loglevel", "error", "-f", "mp3", "-i", "pipe:0",
              "-f", "s16le", "-ar", "44100", "-ac", "2", "pipe:1"],
@@ -282,7 +368,7 @@ class TTS:
                             proc.stdin.write(chunk["data"])
                             if collected is not None:
                                 collected.extend(chunk["data"])
-                asyncio.run(gen())
+                _run_async(gen, timeout=SYNTH_TIMEOUT_S)
             except Exception:
                 pass
             finally:
@@ -348,7 +434,13 @@ class TTS:
 
     def _speak_file(self, text, should_stop, barge_in):
         tmp = os.path.join(tempfile.gettempdir(), "yui_reply.mp3")
-        asyncio.run(edge_tts.Communicate(text, self.voice, rate=self.rate, volume=self.volume).save(tmp))
+        # Previously asyncio.run(...) here crashed with RuntimeError
+        # whenever speak() was reached from a thread with a running
+        # event loop, and had no timeout.
+        _run_async(
+            lambda: edge_tts.Communicate(text, self.voice, rate=self.rate, volume=self.volume).save(tmp),
+            timeout=SYNTH_TIMEOUT_S,
+        )
         pygame.mixer.music.load(tmp)
         pygame.mixer.music.play()
         while pygame.mixer.music.get_busy():

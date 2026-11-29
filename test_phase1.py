@@ -155,6 +155,7 @@ class StubHub:
     passes_wake = sv.Hub.passes_wake
     is_stop_cmd = sv.Hub.is_stop_cmd
     _process_text = sv.Hub._process_text
+    converse = sv.Hub.converse
     _drain_pending = sv.Hub._drain_pending
     _stage = sv.Hub._stage
     _emit_user = sv.Hub._emit_user

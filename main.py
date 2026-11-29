@@ -9,6 +9,35 @@ from stt import STT
 from tts import TTS
 
 
+def _stream_reply(llm, history, tts):
+    """Stream the reply and speak each sentence as it completes.
+    Returns the full reply text, or None if streaming failed before
+    producing anything (caller falls back to llm.chat)."""
+    import re
+
+    parts = []
+    buf = ""
+    try:
+        for piece in llm.chat_stream(history):
+            parts.append(piece)
+            buf += piece
+            while True:
+                m = re.search(r"[.!?…]\s+", buf)
+                if not m:
+                    break
+                sent = buf[:m.end()].strip()
+                buf = buf[m.end():]
+                if sent:
+                    tts.speak_chunked(sent)
+    except Exception:
+        if not parts:
+            return None
+    tail = buf.strip()
+    if tail:
+        tts.speak_chunked(tail)
+    return "".join(parts).strip() or None
+
+
 def selftest(cfg):
     print("== Yui selftest ==")
     listener = Listener(aggressiveness=cfg["vad"]["aggressiveness"])
@@ -18,8 +47,11 @@ def selftest(cfg):
     tts = TTS(voice=cfg["tts"]["voice"], rate=cfg["tts"]["rate"], volume=cfg["tts"]["volume"])
     tts.speak("Hehe~ hello senpai! Your waifu assistant is online.")
     print("TTS played a test line - did you hear it?")
-    llm = LLM()
-    print(f"Ollama model: {llm.model}")
+    try:
+        llm = LLM()
+        print(f"LLM (Inception) model: {llm.model}")
+    except Exception as exc:
+        print(f"LLM stage FAILED: {exc}")
     print("selftest done")
 
 
@@ -69,12 +101,14 @@ def main():
             continue
         print(f"you: {text}")
         history.append({"role": "user", "content": text})
-        reply = llm.chat(history)
+        reply = _stream_reply(llm, history, tts)
+        if reply is None:
+            reply = llm.chat(history)
+            tts.speak_chunked(reply)
         history.append({"role": "assistant", "content": reply})
         if len(history) > cfg["llm"]["max_history"]:
             history = history[-cfg["llm"]["max_history"]:]
         print(f"{name}: {reply}")
-        tts.speak(reply)
 
 
 if __name__ == "__main__":

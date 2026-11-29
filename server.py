@@ -77,7 +77,16 @@ class Hub:
             system=self.persona,
             temperature=cfg["llm"]["temperature"],
         )
-        self.bus = AudioMixer()
+        try:
+            self.bus = AudioMixer()
+        except Exception as exc:
+            # No audio output device (headless box, CI, remote
+            # session): previously the whole server died here before
+            # it could serve anything. Run text-only instead -- TTS
+            # degrades, music is disabled, the web UI and the
+            # STT/LLM pipeline still work.
+            _log(f"[audio] no output device ({exc}); running text-only")
+            self.bus = None
         self.tts = TTS(voice=cfg["tts"]["voice"], rate=cfg["tts"]["rate"], volume=cfg["tts"]["volume"], bus=self.bus)
         self.tts.prewarm([
             "Mic muted, master.",
@@ -201,7 +210,12 @@ class Hub:
                 hw = self.stt.hardware
                 _log(f"[stt] hardware: device={hw['device']} cuda={hw['cuda_count']} ram={hw['ram_gb']:.1f}GB cpu={hw['cpu_count']}")
             self.livekit_stt = None
-            self._stt_backend = "groq" if self._stt_backend == "groq" else "whisper"
+            # The old line rewrote a loaded "google" backend to
+            # "whisper"; keep the requested label when a cloud class
+            # actually loaded, and only call it whisper when the local
+            # STT class is what is running (plain or fallback).
+            if isinstance(self.stt, STT):
+                self._stt_backend = "whisper"
         except Exception as exc:
             _log(f"[stt] model load failed: {exc}")
         finally:
@@ -232,16 +246,111 @@ class Hub:
                 self.history = self.history[-self.cfg["llm"]["max_history"]:]
 
     def get_reply(self):
+        # Snapshot history, call the LLM WITHOUT holding the lock (the
+        # old code held it for the whole network round-trip, blocking
+        # speak_reply/add_user/speculation behind every reply), then
+        # append the reply.
         with self.lock:
-            try:
-                _log(f"[brain] calling LLM with {len(self.history)} messages")
-                reply = self.llm.chat(self.history)
-                _log(f"[brain] LLM reply: {reply[:80]}...")
-            except Exception as exc:
-                _log(f"[brain] error: {exc}")
-                reply = "Hmm â€” my brain hiccuped. Say that again?"
+            hist = list(self.history)
+        try:
+            _log(f"[brain] calling LLM with {len(hist)} messages")
+            reply = self.llm.chat(hist)
+            _log(f"[brain] LLM reply: {reply[:80]}...")
+        except Exception as exc:
+            _log(f"[brain] error: {exc}")
+            reply = "Hmm â€” my brain hiccuped. Say that again?"
+        with self.lock:
             self.history.append({"role": "assistant", "content": reply})
         return reply
+
+    def converse(self, text, cached_reply=None):
+        """Conversation turn: stream the LLM reply and speak each
+        sentence as soon as it is complete, instead of waiting for
+        the full reply before any audio (the old chat -> speak path).
+        Falls back to the plain get_reply/speak_reply path whenever
+        streaming is unavailable."""
+        self.add_user(text)
+        if cached_reply is not None:
+            with self.lock:
+                self.history.append({"role": "assistant", "content": cached_reply})
+            if self.active():
+                self.speak_reply(cached_reply)
+            return
+        tts = getattr(self, "tts", None)
+        llm = getattr(self, "llm", None)
+        if tts is None or llm is None or not hasattr(llm, "chat_stream") or not self.active():
+            reply = self.get_reply()
+            if self.active():
+                self.speak_reply(reply)
+            return
+        with self.lock:
+            if self._speaking:
+                busy = True
+                hist = None
+            else:
+                self._speaking = True
+                busy = False
+                hist = list(self.history)
+        if busy:
+            reply = self.get_reply()
+            self.speak_reply(reply)
+            return
+        self.emit_state("speaking")
+
+        def run():
+            full = []
+            buf = ""
+            spoke = False
+            try:
+                for piece in llm.chat_stream(hist):
+                    if self.stop_flag.is_set():
+                        break
+                    full.append(piece)
+                    buf += piece
+                    while True:
+                        m = re.search(r"[.!?…]\s+", buf)
+                        if not m:
+                            break
+                        sent = buf[:m.end()].strip()
+                        buf = buf[m.end():]
+                        if sent:
+                            if not spoke:
+                                self._stage(self._active_utt_id, "tts_start")
+                                spoke = True
+                            tts.speak_chunked(sent, should_stop=lambda: self.stop_flag.is_set())
+                        if self.stop_flag.is_set():
+                            break
+                tail = buf.strip()
+                if tail and not self.stop_flag.is_set():
+                    if not spoke:
+                        self._stage(self._active_utt_id, "tts_start")
+                        spoke = True
+                    tts.speak_chunked(tail, should_stop=lambda: self.stop_flag.is_set())
+                reply_text = "".join(full).strip()
+                if reply_text:
+                    with self.lock:
+                        self.history.append({"role": "assistant", "content": reply_text})
+                    self.emit({"type": "assistant", "text": reply_text})
+                elif not full:
+                    raise RuntimeError("empty stream")
+            except Exception as exc:
+                _log(f"[brain] stream error: {exc}")
+                if not full:
+                    # Nothing reached the user yet: plain fallback.
+                    r = self.get_reply()
+                    self.emit({"type": "assistant", "text": r})
+                    try:
+                        tts.speak_chunked(r, should_stop=lambda: self.stop_flag.is_set())
+                    except Exception:
+                        pass
+            finally:
+                with self.lock:
+                    self._speaking = False
+                self.stop_flag.clear()
+                self.emit_state("listening")
+                self._drain_pending()
+
+        threading.Thread(target=run, daemon=True).start()
 
     def clients_alive(self):
         return bool(self.clients)
@@ -421,20 +530,13 @@ class Hub:
             self.speak_reply("I'm all ears, master.")
             return
         if intent.is_user_question(text):
-            reply = None
+            cached = None
             utt = self._active_utt_id
             if utt is not None:
                 hit = self._spec_cache.pop(utt, None)
                 if hit is not None and hit[0] == text:
-                    reply = hit[1]
-            self.add_user(text)
-            if reply is None:
-                reply = self.get_reply()
-            else:
-                with self.lock:
-                    self.history.append({"role": "assistant", "content": reply})
-            if self.active():
-                self.speak_reply(reply)
+                    cached = hit[1]
+            self.converse(text, cached_reply=cached)
             return
         if re.search(r"\b(?:play|replay|hit)\s+that\s+again\b", low):
             if self.last_media_query:
@@ -471,7 +573,12 @@ class Hub:
         if intent_kind in ("music", "computer"):
             kind, payload, command_reply = actions.handle(text)
             if kind is None:
-                return
+                # The action layer couldn't execute this: do NOT go
+                # silent (the old code returned here and the user got
+                # no reply at all). Fall through to the relay /
+                # conversation path below -- all dispatch gates are
+                # re-checked there, so nothing unallowlisted can run.
+                pass
             if kind is not None and not self._audit_dispatch(domain, kind):
                 self.speak_reply("That didn't line up â€” say it again, master.")
                 return
@@ -529,10 +636,7 @@ class Hub:
                 _log(f"[nlu] error: {exc}")
             finally:
                 self._relay_depth -= 1
-        self.add_user(text)
-        reply = self.get_reply()
-        if self.active():
-            self.speak_reply(reply)
+        self.converse(text)
 
     _RELAY_ALLOWED = (
         "play ", "pause ", "resume ", "stop ", "open ", "close ", "launch ",
@@ -771,6 +875,13 @@ class Hub:
         self._maybe_run_partial()
 
     def _maybe_run_partial(self):
+        # A finished utterance waiting in the decode queue always
+        # wins over speculative partials: partials and the final
+        # decode share the single STT lock, and a partial decoding a
+        # multi-second window on CPU can delay the final transcript
+        # (and therefore the reply) by seconds.
+        if self._audioq.qsize() > 0:
+            return
         interval = float(self._live_cfg.get("partial_interval_ms", 600)) / 1000.0
         now = time.time()
         min_s = float(self._live_cfg.get("min_partial_s", 0.6))
@@ -917,8 +1028,15 @@ class Hub:
                         max_duration=max_duration,
                         wake_timeout=(wake_timeout if not self._live_buf else 4.0),
                         alive=lambda: self.active() and self.mic_enabled,
-                        ref=lambda: self.bus.playback_rms,
+                        ref=lambda: self.bus.playback_rms if self.bus is not None else 0.0,
                         block_cb=self._feed_live,
+                        # Adaptive endpointing: a partial transcript
+                        # that still looks incomplete (ends on a
+                        # connector word, etc.) gets up to
+                        # continuation_max of silence before the
+                        # utterance is cut off.
+                        continuation_max=continuation_max,
+                        should_continue=lambda: not self._is_complete(self._last_partial_text or ""),
                     )
                     if audio is None:
                         _log("[capture] listen() returned None (no utterance detected)")
@@ -967,7 +1085,13 @@ class Hub:
                 else:
                     enabled = bool(ai_cfg)
                     min_logprob, max_no_speech = -0.55, 0.55
-                if enabled:
+                # Only correct when we actually have STT confidence
+                # info for this utterance. Previously, a missing info
+                # entry (e.g. every LiveKit-path utterance) counted as
+                # "not confident" and cost a full extra LLM round-trip
+                # on EVERY turn. (Legacy queue items with no utterance
+                # id at all keep the old behaviour.)
+                if enabled and (utt_id is None or utt_id in self._info_by_utt):
                     info = self._info_by_utt.get(utt_id) or {}
                     confident = (
                         info.get("avg_logprob", -99.0) >= min_logprob

@@ -1,85 +1,199 @@
-# Theia — open-source voice assistant
+<div align="center">
 
-A fully open-source voice assistant: a sharp, warm, professional AI
-assistant with a natural female voice. You talk, she hears you, thinks,
-and answers back out loud.
+# Theia
 
-Pipeline: mic + VAD + optional RNNoise -> faster-whisper (STT, auto-selected model) -> Inception Mercury API (brain) -> edge-tts (voice)
+**An open-source voice assistant for Windows.**
+You talk — she hears you, thinks, and answers back out loud.
 
-## Highlights
+[![Build installer](https://github.com/nithincodesx/Theia/actions/workflows/build-installer.yml/badge.svg)](https://github.com/nithincodesx/Theia/actions/workflows/build-installer.yml)
+![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
+![Python](https://img.shields.io/badge/python-3.11%2B-3776AB)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-- **STT model manager** — auto-selects `large-v3-turbo` (CUDA), `medium` (CPU ≥6.5 GB RAM) or `small` (emergency); compute type auto (`float16` / `int8_float16` / `int8`); manual override in `waifu_config.json`.
-- **Live transcription** — your words appear in the web UI while you speak (`transcript_partial` events), then commit to a final transcript with the same utterance id. Partials never trigger actions.
-- **LiveKit streaming STT** — optional `stt.backend: "livekit"` routes live partials through LiveKit's `StreamAdapter` + Silero VAD (local whisper engine; no cloud keys needed).
-- **RNNoise** — optional native noise suppression via `rnnoise.dll` (16 kHz↔48 kHz resampled); falls back to the existing noisereduce when absent.
-- **Adaptive endpointing** — 0.6 s silence for complete turns, up to 1.5 s continuation for incomplete phrasing.
-- **Confidence-aware AI correction** — the LLM only rewrites uncertain transcripts.
-- **Audio-first capture** — the mic never blocks on Whisper; decoding runs on a separate loop.
-- **Benchmark harness** — `python benchmark_stt.py --models small medium` compares WER/latency per model and noise mode.
+<img src="docs/images/client-main.webp" alt="Theia client — design preview" width="420">
 
-## Setup
+*The upcoming tray client — design preview. See [Screenshots](#screenshots).*
 
-1. Install Python 3.11+.
-2. Create a venv and install dependencies:
+</div>
 
-   ```
-   cd Theia
-   python -m venv .venv
-   .venv\Scripts\activate
-   pip install -r requirements.txt
-   ```
+---
 
-3. Add your Inception API key to `.env` (already done if you set it up here):
+## What is Theia?
 
-   ```
-   INCEPTION_API_KEY=sk-...
-   ```
+Theia is a fully open-source, local-first voice assistant. The hearing and
+speaking run **on your own PC**; only the thinking step calls the cloud
+(Inception's Mercury models). She is a sharp, warm, professional assistant
+with a natural female voice — **Ava** — and she calls you "boss".
 
-4. Run:
+```
+mic ─► VAD + RNNoise ─► faster-whisper ─► Mercury 3 ─► edge-tts (Ava)
+        (denoise)         (hearing)        (thinking)     (speaking)
+```
 
-   ```
-   python main.py --selftest
-   python main.py
-   ```
+Replies **stream**: the first sentence is spoken while the rest is still
+being written, so conversations feel live instead of turn-based.
 
-Talk when you see "listening..." — it auto-detects speech, transcribes, replies
-out loud, and keeps the conversation going.
+## Features
 
-## Tuning
+- **Real-time hearing** — faster-whisper with live partial transcripts,
+  adaptive endpointing (0.6 s for complete turns, up to 1.5 s for
+  unfinished phrasing), and an STT model manager that picks the best
+  model your hardware can run.
+- **Streaming speech** — sentence-by-sentence TTS with prefetch and a
+  natural 130 ms pause between sentences.
+- **One brain, one key** — Inception Mercury (`mercury-3` by default).
+  A single API key is the only cloud dependency.
+- **Voice profiles** — switchable voices with per-profile pitch/rate;
+  optional fully-local Piper voices for supported profiles
+  (see [VOICES.md](VOICES.md)).
+- **Desktop actions** — open apps, control volume, play music, and more,
+  behind a permission you control.
+- **Optional streaming STT** — a LiveKit + Silero backend for live
+  partials (see [CONFIGURATION.md](CONFIGURATION.md)).
+- **Benchmark harness** — `benchmark_stt.py` compares WER and latency
+  per model and noise mode.
+- **Windows installer** — `TheiaSetup.exe` is built automatically by
+  GitHub Actions from this repo (PyInstaller + Inno Setup).
 
-The persona, voice profile, and model are configurable in `waifu_config.json`
-(created on first run). All options:
+## Screenshots
 
-| key | default | meaning |
+The tray client currently in development follows these designs —
+a tiny, Cortana-scale utility in the same visual language as the
+project site:
+
+| Main | Settings |
+|---|---|
+| <img src="docs/images/client-main.webp" alt="Main window" width="380"> | <img src="docs/images/client-settings.webp" alt="Settings" width="380"> |
+
+| Connections | Voices |
+|---|---|
+| <img src="docs/images/client-connections.webp" alt="Connections" width="380"> | <img src="docs/images/client-voices.webp" alt="Voices — Ava" width="380"> |
+
+| About + Help |
+|---|
+| <img src="docs/images/client-about.webp" alt="About and Help" width="380"> |
+
+> **Status:** the voice engine in this repo is complete and tested.
+> The tray client pictured above is in active development; until it
+> ships, Theia runs from the console entry point (and the local web
+> console in `web/`) — the installer already packages the engine.
+
+## Quick start
+
+### Option A — Installer (Windows)
+
+1. Download `TheiaSetup.exe` from the
+   [latest release](https://github.com/nithincodesx/Theia/releases),
+   or build it yourself from the Actions tab
+   (**Build Theia installer → Run workflow**) and grab the artifact.
+2. Run the installer, open Theia, and paste your
+   [Inception API key](https://api.inceptionlabs.ai/) on the
+   **Connections** screen — it is tested live before anything else runs.
+3. On first run Theia downloads the Whisper hearing model
+   (`small`, ≈ 465 MB) once. Then just talk.
+
+### Option B — From source
+
+```bat
+git clone https://github.com/nithincodesx/Theia.git
+cd Theia
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+Create a `.env` file with your key:
+
+```
+INCEPTION_API_KEY=your_key_here
+```
+
+Then:
+
+```bat
+python main.py --selftest   :: verify your setup
+python main.py              :: start talking
+```
+
+Talk when you see `listening...` — Theia auto-detects speech,
+transcribes, replies out loud, and keeps the conversation going.
+
+**Requirements:** Windows 10/11, Python 3.11+, a microphone and
+speakers, and one Inception API key. The first run needs ~465 MB of
+free disk for the hearing model.
+
+## Configuration
+
+Everything lives in `waifu_config.json` (created on first run).
+The essentials:
+
+| Key | Default | Meaning |
 |---|---|---|
 | `persona.name` | `Theia` | her name |
 | `persona.user_name` | `boss` | what she calls you |
-| `stt.model` | `auto` | `auto` = hardware-based selection; or explicit: tiny/base/small/medium/large-v3-turbo/large-v3 |
-| `llm.model` | `mercury-3` | Inception model: `mercury-2`, `mercury-2.5`, `mercury-3` |
-| `llm.temperature` | `0.8` | higher = more varied, creative replies |
-| `llm.base_url` | `https://api.inceptionlabs.ai/v1` | API base |
-| `tts.profile` | `theia` | voice profile from `voices.py` — see VOICES.md |
-| `tts.voice` | `en-US-EmmaNeural` | direct voice override (beats the profile when set away from the default) |
-| `tts.rate` | `+8%` | speech speed |
-| `vad.silence_after` | `0.6` | seconds of silence that ends a complete turn |
-| `vad.continuation_max` | `1.5` | max wait while your phrase looks incomplete |
-| `noise.suppressor` | `rnnoise` | `rnnoise` or `noisereduce` (fallback if DLL missing) |
-| `live_transcription.enabled` | `true` | streaming partial transcripts in the web UI |
+| `stt.model` | `auto` | `auto` = hardware-based pick; or `tiny` / `base` / `small` / `medium` / `large-v3-turbo` |
+| `llm.model` | `mercury-3` | `mercury-2`, `mercury-2.5`, or `mercury-3` |
+| `llm.temperature` | `0.8` | higher = more varied replies |
+| `tts.profile` | `theia` (Ava) | voice profile — see [VOICES.md](VOICES.md) |
 
-## Voice options
+Full reference: [CONFIGURATION.md](CONFIGURATION.md) ·
+Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
 
-Voices are organised as profiles in `voices.py` (pick one with
-`tts.profile` in `waifu_config.json`): `theia` (warm realistic female,
-default), `friday` and `mayday` (Marvel-inspired female assistant
-styles), `jarvis` and `ultron` (Marvel-inspired male styles), plus
-`sonia` and `natasha`. All work today over edge-tts (free, no key).
-For richer local voices, each profile also carries a design prompt
-for VoiceStudio — see **VOICES.md**.
+## Voices
 
-## Notes
+Theia's voice is **Ava** (`en-US-AvaNeural`, −5% rate) — natural,
+warm, and the only voice the client ships with today. The engine also
+supports named profiles (pitch/rate variants over edge-tts) and
+optional **Piper** local voices: drop a Piper model pair into
+`voices/piper/` and select its profile. Details and model links:
+[VOICES.md](VOICES.md).
 
-- The brain is the Inception Mercury API (paid usage per token, no local GPU needed).
-- Speech recognition runs locally; first run downloads the Whisper STT model (`medium` ~1.5 GB, `small` ~460 MB).
-- RNNoise is optional: drop a `rnnoise.dll` (GPLv3, from werman/noise-suppression-for-voice) into `native/` or set `THEIA_RNNOISE_DLL`. Without it Theia uses `noisereduce`.
-- `webrtcvad-wheels` is used for voice activity detection.
-- Keep `.env` private — it holds your API key.
+## Project structure
+
+```
+main.py          entry point — the conversation loop
+audio_io.py      mic capture, VAD, pre-roll, adaptive endpointing
+stt.py           faster-whisper hearing (+ model manager)
+llm.py           Inception Mercury client (streaming)
+tts.py           edge-tts / Piper speech, sentence chunking
+voices.py        voice profiles
+persona.py       who Theia is
+actions.py       desktop actions
+server.py        local web console server (web/)
+config.py        configuration defaults
+packaging/       Inno Setup installer script
+theia.spec       PyInstaller spec
+.github/         installer build workflow
+```
+
+## Development
+
+```bat
+python test_phase1.py     :: full test suite (195 checks)
+python benchmark_stt.py --models small medium
+```
+
+## Roadmap
+
+- [x] Voice engine — streaming STT → LLM → TTS
+- [x] Windows installer via GitHub Actions
+- [ ] Tray client (Wise-scale, designs above)
+- [ ] "Hey Theia" wake word in the tray
+- [ ] Custom Piper profile support for user-designed voices
+
+## Contributing
+
+Issues and pull requests are welcome. Please run the test suite
+before opening a PR, and keep changes focused — one thing per PR.
+
+## License
+
+[MIT](LICENSE) — do what you like, keep the notice.
+
+---
+
+<div align="center">
+
+Created by **Nithin** · [github.com/nithincodesx](https://github.com/nithincodesx)
+
+</div>

@@ -57,8 +57,8 @@ being written, so conversations feel live instead of turn-based.
 
 ## Screenshots
 
-**The web console — ships today.** Theia's own site and live console,
-served locally by `server.py` (in `web/`):
+**The web console — ships today.** Theia's site and the live
+console demo:
 
 | Front page | Console |
 |---|---|

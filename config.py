@@ -35,7 +35,7 @@ DEFAULTS = {
         "min_partial_s": 0.6,
     },
     "llm": {"base_url": "https://api.inceptionlabs.ai/v1", "model": "mercury-3", "temperature": 0.8, "max_history": 12},
-    "tts": {"profile": "theia", "voice": "en-US-EmmaNeural", "rate": "+8%", "pitch": "+0Hz", "volume": "+0%"},
+    "tts": {"profile": "theia", "voice": "en-US-AvaNeural", "rate": "-5%", "pitch": "+0Hz", "volume": "+0%"},
     "sfx": {"enabled": False, "chance": 0.25},
     "vad": {
         "aggressiveness": 2,

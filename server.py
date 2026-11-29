@@ -46,8 +46,8 @@ LiveKitStreamingSTT = None
 
 
 VOICES = {
-    "en-US-EmmaNeural": "Theia - Warm Female (default)",
-    "en-US-AvaNeural": "Ava - Natural Female",
+    "en-US-AvaNeural": "Theia - Natural Female (default)",
+    "en-US-EmmaNeural": "Emma - Warm Female",
     "en-US-AriaNeural": "Aria - Confident Female",
     "en-IE-EmilyNeural": "FRIDAY style - Irish Female",
     "en-US-AnaNeural": "MAYDAY style - Young Energetic Female",

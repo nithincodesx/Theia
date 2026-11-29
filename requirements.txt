@@ -27,6 +27,16 @@ SpeechRecognition
 pygetwindow
 pycaw; sys_platform == "win32"
 
+# OPTIONAL: local Piper TTS engine -- the real local voices for the
+# jarvis / friday / mayday / theia_piper profiles (models live in
+# voices/piper/, see VOICES.md). Deliberately NOT a hard dependency:
+# piper-tts pulls a large onnxruntime wheel whose availability varies
+# by platform, and tts.py degrades gracefully -- when piper or a
+# model file is missing, those profiles simply speak with their
+# edge-tts fallback voice. Install it only if you want the local
+# voices:  pip install piper-tts
+# piper-tts
+
 # NOTE (Linux): sounddevice also needs the system PortAudio library,
 # which pip cannot install:  sudo apt-get install libportaudio2
 # On Windows the sounddevice wheel bundles PortAudio already.

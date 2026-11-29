@@ -57,9 +57,16 @@ being written, so conversations feel live instead of turn-based.
 
 ## Screenshots
 
-The tray client currently in development follows these designs —
-a tiny, Cortana-scale utility in the same visual language as the
-project site:
+**The web console — ships today.** Theia's own site and live console,
+served locally by `server.py` (in `web/`):
+
+| Front page | Console |
+|---|---|
+| <img src="docs/images/site-front.webp" alt="Theia site — front page" width="420"> | <img src="docs/images/site-console.webp" alt="Theia web console" width="420"> |
+
+**The tray client — in development.** The client currently being
+built follows these designs — a tiny, Cortana-scale utility in the
+same visual language as the site:
 
 | Main | Settings |
 |---|---|

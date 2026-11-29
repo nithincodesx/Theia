@@ -14,6 +14,8 @@ import re
 
 from audio_bus import AudioMixer
 
+import voices as _voices
+
 _CACHE_MAX_ITEMS = 1024
 _CACHE_MAX_BYTES = 512 * 1024 * 1024
 _WRITE_CHUNK = 32768
@@ -78,9 +80,23 @@ SYNTH_TIMEOUT_S = 25.0
 
 
 class TTS:
-    def __init__(self, voice="en-US-JennyNeural", rate="+12%", volume="+0%", bus=None):
+    def __init__(self, voice="en-US-EmmaNeural", rate="+8%", pitch="+0Hz", volume="+0%", bus=None, profile=None):
+        if profile is not None:
+            # Resolve the named voice profile (see voices.py); values
+            # explicitly set away from their defaults still win.
+            resolved = _voices.resolve(
+                {"profile": profile, "voice": voice, "rate": rate, "pitch": pitch, "volume": volume}
+            )
+            voice = resolved["voice"]
+            rate = resolved["rate"]
+            pitch = resolved["pitch"]
+            volume = resolved["volume"]
+            self.profile = resolved["profile"]
+        else:
+            self.profile = None
         self.voice = voice
         self.rate = rate
+        self.pitch = pitch
         self.volume = volume
         self.fade_ms = 900
         self.degraded = False
@@ -115,12 +131,39 @@ class TTS:
         self._eng = None
         self._eng_lock = threading.Lock()
 
-    def set_voice(self, voice, rate=None, volume=None):
+    @classmethod
+    def from_config(cls, cfg, bus=None):
+        """Build a TTS from a full config dict, resolving the
+        configured voice profile (tts.profile) into voice/rate/pitch/
+        volume, with explicit tts.voice/rate/pitch/volume values as
+        direct overrides. See voices.resolve."""
+        resolved = _voices.resolve((cfg or {}).get("tts", {}))
+        return cls(
+            voice=resolved["voice"],
+            rate=resolved["rate"],
+            pitch=resolved["pitch"],
+            volume=resolved["volume"],
+            bus=bus,
+            profile=resolved["profile"],
+        )
+
+    def set_voice(self, voice, rate=None, pitch=None, volume=None):
         self.voice = voice
         if rate:
             self.rate = rate
+        if pitch:
+            self.pitch = pitch
         if volume:
             self.volume = volume
+
+    def set_profile(self, profile_id):
+        """Switch to a named voice profile from voices.py."""
+        resolved = _voices.resolve({"profile": profile_id})
+        self.profile = resolved["profile"]
+        self.voice = resolved["voice"]
+        self.rate = resolved["rate"]
+        self.pitch = resolved["pitch"]
+        self.volume = resolved["volume"]
 
     # -- persistent ffmpeg engine ------------------------------------------
 
@@ -215,11 +258,14 @@ class TTS:
             except Exception:
                 pass
 
-    def _synth_mp3(self, text):
+    def _synth_mp3(self, text, voice=None, pitch=None):
         chunks = []
 
         async def gen():
-            comm = edge_tts.Communicate(text, self.voice, rate=self.rate, volume=self.volume)
+            comm = edge_tts.Communicate(
+                text, voice or self.voice,
+                rate=self.rate, pitch=pitch or self.pitch, volume=self.volume,
+            )
             async for chunk in comm.stream():
                 if chunk["type"] == "audio":
                     chunks.append(chunk["data"])
@@ -259,7 +305,7 @@ class TTS:
 
         def job():
             for p in phrases:
-                key = (self.voice, self.rate, self.volume, p)
+                key = (self.voice, self.rate, self.pitch, self.volume, p)
                 if self._cache_get(key) is not None:
                     continue
                 try:
@@ -275,34 +321,53 @@ class TTS:
         if self.degraded or self.bus is None:
             print(f"[tts] (degraded, not spoken) {text}")
             return
-        key = (self.voice, self.rate, self.volume, text)
-        cached = self._cache_get(key)
         try:
-            if cached is not None:
-                self._play_bytes(cached, should_stop, barge_in, fade_ms)
+            self._speak_once(text, self.voice, self.pitch, should_stop, barge_in, fade_ms)
+        except Exception as exc:
+            # The configured voice itself may be the problem (unknown
+            # voice name, voice retired, service rejecting it). Every
+            # stage above retries with the SAME voice, so without this
+            # last step a bad voice meant total silence. Retry the
+            # whole chain once with the safe fallback voice.
+            fallback = _voices.FALLBACK_VOICE
+            if self.voice == fallback:
+                print(f"[tts] speech failed ({exc}); no fallback left")
                 return
+            print(f"[tts] speech failed with voice {self.voice} ({exc}); retrying with fallback voice {fallback}")
+            try:
+                self._speak_once(text, fallback, _voices.FALLBACK_PITCH, should_stop, barge_in, fade_ms)
+            except Exception as exc2:
+                print(f"[tts] fallback voice also failed ({exc2})")
+
+    def _speak_once(self, text, voice, pitch, should_stop, barge_in, fade_ms):
+        key = (voice, self.rate, pitch, self.volume, text)
+        cached = self._cache_get(key)
+        if cached is not None:
+            self._play_bytes(cached, should_stop, barge_in, fade_ms)
+            return
+        try:
             # Stream synthesis -> ffmpeg -> mixer so the first audio
             # is heard as soon as edge-tts yields its first chunk,
             # instead of after the whole chunk has been synthesized
             # (the old _synth_mp3-then-play path). The stream also
             # fills the cache for repeats.
-            self._speak_stream(text, should_stop, barge_in, fade_ms=fade_ms, cache_key=key)
+            self._speak_stream(text, should_stop, barge_in, fade_ms=fade_ms, cache_key=key, voice=voice, pitch=pitch)
         except Exception as exc:
             print(f"[tts] stream failed ({exc}); falling back to synth+play")
             try:
-                data = self._synth_mp3(text)
+                data = self._synth_mp3(text, voice=voice, pitch=pitch)
                 if data:
                     self._cache_put(key, data)
                     self._play_bytes(data, should_stop, barge_in, fade_ms)
                     return
             except Exception as exc2:
                 print(f"[tts] synth+play failed ({exc2}); falling back to file playback")
-            self._speak_file(text, should_stop, barge_in)
+            self._speak_file(text, should_stop, barge_in, voice=voice, pitch=pitch)
 
     def _prefetch(self, text):
         """Synthesize `text` into the cache in the background so the
         next speak() of it starts playing instantly."""
-        key = (self.voice, self.rate, self.volume, text)
+        key = (self.voice, self.rate, self.pitch, self.volume, text)
         if self._cache_get(key) is not None:
             return
 
@@ -342,7 +407,7 @@ class TTS:
             if should_stop is not None and should_stop():
                 break
 
-    def _speak_stream(self, text, should_stop, barge_in, fade_ms=None, cache_key=None):
+    def _speak_stream(self, text, should_stop, barge_in, fade_ms=None, cache_key=None, voice=None, pitch=None):
         if self.bus is None:
             raise RuntimeError("no audio output available")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -358,19 +423,27 @@ class TTS:
         sentinel = object()
         src = self.bus.source()
         collected = bytearray() if cache_key else None
+        feed_error = []
+        produced = [0]
 
         def feed():
             try:
                 async def gen():
-                    comm = edge_tts.Communicate(text, self.voice, rate=self.rate, volume=self.volume)
+                    comm = edge_tts.Communicate(
+                        text, voice or self.voice,
+                        rate=self.rate, pitch=pitch or self.pitch, volume=self.volume,
+                    )
                     async for chunk in comm.stream():
                         if chunk["type"] == "audio":
                             proc.stdin.write(chunk["data"])
                             if collected is not None:
                                 collected.extend(chunk["data"])
                 _run_async(gen, timeout=SYNTH_TIMEOUT_S)
-            except Exception:
-                pass
+            except Exception as exc:
+                # Previously swallowed: a failed voice/service looked
+                # exactly like a successful silent reply. Record it so
+                # the caller can fall back to another voice.
+                feed_error.append(exc)
             finally:
                 try:
                     proc.stdin.close()
@@ -383,6 +456,7 @@ class TTS:
                     data = proc.stdout.read(8192)
                     if not data:
                         break
+                    produced[0] += len(data)
                     q.put(data)
             except Exception:
                 pass
@@ -431,14 +505,19 @@ class TTS:
                 pass
         src.close()
         self.bus.remove(src)
+        if feed_error and produced[0] == 0 and not interrupted:
+            raise RuntimeError(f"edge-tts produced no audio: {feed_error[0]}")
 
-    def _speak_file(self, text, should_stop, barge_in):
+    def _speak_file(self, text, should_stop, barge_in, voice=None, pitch=None):
         tmp = os.path.join(tempfile.gettempdir(), "yui_reply.mp3")
         # Previously asyncio.run(...) here crashed with RuntimeError
         # whenever speak() was reached from a thread with a running
         # event loop, and had no timeout.
         _run_async(
-            lambda: edge_tts.Communicate(text, self.voice, rate=self.rate, volume=self.volume).save(tmp),
+            lambda: edge_tts.Communicate(
+                text, voice or self.voice,
+                rate=self.rate, pitch=pitch or self.pitch, volume=self.volume,
+            ).save(tmp),
             timeout=SYNTH_TIMEOUT_S,
         )
         pygame.mixer.music.load(tmp)

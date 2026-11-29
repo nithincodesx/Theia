@@ -46,11 +46,16 @@ LiveKitStreamingSTT = None
 
 
 VOICES = {
-    "en-US-JennyNeural": "Jenny - Warm Sweetheart",
-    "en-US-AriaNeural": "Aria - Sultry Boss",
-    "en-US-EmmaNeural": "Emma - Soft Romantic",
-    "en-GB-LibbyNeural": "Libby - Young Tease",
-    "en-US-AvaNeural": "Ava - Breathy Temptress",
+    "en-US-EmmaNeural": "Theia - Warm Female (default)",
+    "en-US-AvaNeural": "Ava - Natural Female",
+    "en-US-AriaNeural": "Aria - Confident Female",
+    "en-IE-EmilyNeural": "FRIDAY style - Irish Female",
+    "en-US-AnaNeural": "MAYDAY style - Young Energetic Female",
+    "en-GB-SoniaNeural": "Sonia - British Female",
+    "en-AU-NatashaNeural": "Natasha - Australian Female",
+    "en-GB-RyanNeural": "JARVIS style - British Male",
+    "en-US-ChristopherNeural": "ULTRON style - Deep Male",
+    "en-US-JennyNeural": "Jenny - Female (legacy)",
 }
 
 
@@ -87,7 +92,7 @@ class Hub:
             # STT/LLM pipeline still work.
             _log(f"[audio] no output device ({exc}); running text-only")
             self.bus = None
-        self.tts = TTS(voice=cfg["tts"]["voice"], rate=cfg["tts"]["rate"], volume=cfg["tts"]["volume"], bus=self.bus)
+        self.tts = TTS.from_config(cfg, bus=self.bus)
         self.tts.prewarm([
             "Mic muted, master.",
             "Microphone unmuted, sweetheart.",
@@ -1127,7 +1132,7 @@ class Hub:
         if g:
             try:
                 g = g.format(
-                    user_name=self.cfg.get("persona", {}).get("user_name", "daddy"),
+                    user_name=self.cfg.get("persona", {}).get("user_name", "boss"),
                     name=self.cfg.get("persona", {}).get("name", "Theia"),
                 )
             except Exception:

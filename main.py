@@ -39,13 +39,14 @@ def _stream_reply(llm, history, tts):
 
 
 def selftest(cfg):
-    print("== Yui selftest ==")
+    print("== Theia selftest ==")
     listener = Listener(aggressiveness=cfg["vad"]["aggressiveness"])
     print(f"mic ok (rate {listener.rate}, chunk {listener.chunk})")
     stt = STT(model=cfg["stt"]["model"])
     print("STT model loaded")
-    tts = TTS(voice=cfg["tts"]["voice"], rate=cfg["tts"]["rate"], volume=cfg["tts"]["volume"])
-    tts.speak("Hehe~ hello senpai! Your waifu assistant is online.")
+    tts = TTS.from_config(cfg)
+    print(f"TTS voice profile: {tts.profile} ({tts.voice}, pitch {tts.pitch})")
+    tts.speak(f"Hello {cfg['persona']['user_name']}. {cfg['persona']['name']} is online and ready.")
     print("TTS played a test line - did you hear it?")
     try:
         llm = LLM()
@@ -58,13 +59,12 @@ def selftest(cfg):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--selftest", action="store_true")
-    parser.add_argument("--spice", type=float)
+    parser.add_argument("--spice", type=float, help="deprecated and ignored (kept so old scripts don't break)")
     args = parser.parse_args()
 
     cfg = config.load()
     if args.spice is not None:
-        cfg["persona"]["spice"] = max(0.0, min(1.0, args.spice))
-        config.save(cfg)
+        print("note: --spice is deprecated and has no effect; Theia no longer has a flirt level.")
 
     if args.selftest:
         selftest(cfg)
@@ -72,7 +72,7 @@ def main():
 
     p = persona.build(cfg)
     name = cfg["persona"]["name"]
-    print(f"{name} is awake. (persona: {name}, spice={cfg['persona']['spice']})")
+    print(f"{name} is awake. (persona: {name})")
     print("Press Ctrl+C to stop.")
 
     stt = STT(model=cfg["stt"]["model"], device=cfg["stt"]["device"], compute_type=cfg["stt"]["compute_type"])
@@ -82,7 +82,7 @@ def main():
         system=p,
         temperature=cfg["llm"]["temperature"],
     )
-    tts = TTS(voice=cfg["tts"]["voice"], rate=cfg["tts"]["rate"], volume=cfg["tts"]["volume"])
+    tts = TTS.from_config(cfg)
     listener = Listener(aggressiveness=cfg["vad"]["aggressiveness"])
     history = []
 
@@ -115,6 +115,6 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\nBye~ come back soon.")
+        print("\nGoodbye.")
     except Exception as exc:
         print(f"error: {exc}")

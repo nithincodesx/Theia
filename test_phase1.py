@@ -599,15 +599,24 @@ print("== Phase 7.1 persona build ==")
 import persona
 pc = cfgmod.load()
 pc["persona"]["name"] = "Theia"
-pc["persona"]["user_name"] = "daddy"
-pc["persona"]["spice"] = 1.0
+pc["persona"]["user_name"] = "boss"
+pc["persona"]["spice"] = 1.0  # legacy key from old configs: must be ignored, not crash
 p = persona.build(pc)
 check("persona uses name", "Theia" in p, p[:60])
-check("persona uses user name", "daddy" in p, p[:60])
+check("persona uses user name", "boss" in p, p[:60])
+check("persona has no waifu framing", "waifu" not in p.lower() and "girlfriend" not in p.lower(), p[:60])
 pc["persona"]["spice"] = 0.1
 p_low = persona.build(pc)
-check("low spice adds low block", len(p_low) > 200, len(p_low))
-check("spice tiers differ", p_low != p, "")
+check("persona prompt is substantial", len(p_low) > 200, len(p_low))
+check("spice is ignored (deprecated)", p_low == p, "")
+
+print("== Phase 7.3 voice profiles ==")
+import voices as vmod
+check("default profile is theia/emma", vmod.resolve({})["voice"] == "en-US-EmmaNeural", vmod.resolve({}))
+check("friday profile irish voice", vmod.resolve({"profile": "friday"})["voice"] == "en-IE-EmilyNeural", vmod.resolve({"profile": "friday"}))
+check("ultron profile pitch dropped", vmod.resolve({"profile": "ultron"})["pitch"] == "-28Hz", vmod.resolve({"profile": "ultron"}))
+check("direct voice override wins", vmod.resolve({"profile": "friday", "voice": "en-US-AriaNeural"})["voice"] == "en-US-AriaNeural", "")
+check("unknown profile falls back", vmod.resolve({"profile": "nope"})["profile"] == "theia", "")
 
 print("== Phase 7.2 registry consistency ==")
 from command import Domain

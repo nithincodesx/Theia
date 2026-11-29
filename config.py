@@ -20,7 +20,7 @@ DEFAULTS = {
             "condition_on_previous_text": False,
             "no_speech_threshold": 0.6,
         },
-        "initial_prompt": "lana, theia, now, stop, pause, play, music, song, volume, open, close, click, type, press, scroll, screen, app, google, youtube, hey, baby, daddy, master, miss",
+        "initial_prompt": "lana, theia, now, stop, pause, play, music, song, volume, open, close, click, type, press, scroll, screen, app, google, youtube, hey, boss, miss",
     },
     "noise": {
         "enabled": True,
@@ -35,7 +35,7 @@ DEFAULTS = {
         "min_partial_s": 0.6,
     },
     "llm": {"base_url": "https://api.inceptionlabs.ai/v1", "model": "mercury-3", "temperature": 0.8, "max_history": 12},
-    "tts": {"voice": "en-US-JennyNeural", "rate": "+8%", "volume": "+0%"},
+    "tts": {"profile": "theia", "voice": "en-US-EmmaNeural", "rate": "+8%", "pitch": "+0Hz", "volume": "+0%"},
     "sfx": {"enabled": False, "chance": 0.25},
     "vad": {
         "aggressiveness": 2,
@@ -46,7 +46,10 @@ DEFAULTS = {
         "tail_ms": 250,
     },
     "wake": {"enabled": False, "word": "now"},
-    "persona": {"name": "Theia", "spice": 1.0, "user_name": "daddy", "greeting": "Hey {user_name}, {name} here. Ready when you are."},
+    # "spice" (the old flirt-level key) is deprecated: it is no longer
+    # a default, and persona.build ignores it when an old saved
+    # config still carries it.
+    "persona": {"name": "Theia", "user_name": "boss", "greeting": "Hey {user_name}, {name} here. Ready when you are."},
 }
 
 
